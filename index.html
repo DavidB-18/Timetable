@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Timetable Manager — Interactive Prototype</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="app-header">
+    <div class="header-left">
+      <h1>Timetable Manager</h1>
+      <p class="subtitle">Prototype — Mon–Fri scheduling with conflict detection</p>
+    </div>
+
+    <div class="header-right">
+      <button id="themeToggle" title="Toggle dark/light theme">🌙</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- LEFT: Course Form -->
+    <section class="card form-card" id="courseCard">
+      <h2>Add Course</h2>
+
+      <form id="addCourseForm">
+        <div class="form-row">
+          <label for="courseCode">Course Code (ALL CAPS)</label>
+          <input id="courseCode" required placeholder="e.g. MTH101" />
+        </div>
+
+        <div class="form-row">
+          <label for="lecturer">Lecturer <small class="field-note"> (case-sensitive — exact spelling matters)</small></label>
+          <input id="lecturer" required placeholder="e.g. Dr. John Doe" />
+        </div>
+
+        <div class="form-row inline">
+          <div style="flex:1">
+            <label for="venue">Venue</label>
+            <input id="venue" required placeholder="e.g. HALL A / LAB 2 / RANDOM" />
+          </div>
+        </div>
+
+        <div class="form-row">
+          <label>Department(s)</label>
+          <div class="dept-controls">
+            <select id="deptSelect">
+              <option value="">-- select department --</option>
+            </select>
+            <button type="button" id="addDeptBtn">+ NEW</button>
+          </div>
+          <div id="selectedDepts" class="dept-pills"></div>
+        </div>
+
+        <div class="form-row">
+          <label for="level">Level</label>
+          <select id="level" required>
+            <option value="">-- select level --</option>
+            <option value="100L">100L</option>
+            <option value="200L">200L</option>
+            <option value="300L">300L</option>
+            <option value="400L">400L</option>
+          </select>
+        </div>
+
+        <div class="form-row inline">
+          <div style="flex:1">
+            <label for="duration">Duration</label>
+            <select id="duration" required>
+              <option value="random">Randomise</option>
+              <option value="60">1 hour</option>
+              <option value="120">2 hours</option>
+            </select>
+          </div>
+
+          <div style="width:14px"></div>
+
+          <div style="flex:1">
+            <label for="lecturesPerWeek">Lectures / week</label>
+            <select id="lecturesPerWeek" required>
+              <option value="1">1</option>
+              <option value="2" selected>2</option>
+              <option value="3">3</option>
+              <option value="random">Randomise</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-actions">
+          <button type="submit" class="primary">Add & Place</button>
+          <button type="button" id="clearFormBtn" class="muted">Clear</button>
+        </div>
+
+        <div class="hint">
+          Tip: Course Code and Departments auto-convert to ALL CAPS to reduce input mismatches.
+        </div>
+      </form>
+
+      <hr />
+      <div class="small-panel">
+        <h3>Unplaced / Issues</h3>
+        <ul id="issuesList">
+          <li>No issues yet</li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- RIGHT: Timetable Grid -->
+    <section class="card grid-card">
+      <div class="grid-header">
+        <h2>Timetable (Mon–Fri)</h2>
+        <div class="grid-actions">
+          <button id="clearTimetable" class="muted">Clear Timetable</button>
+          <button id="exportJSON" class="muted">Export JSON</button>
+          <button id="importJSONBtn" class="muted">Import JSON</button>
+          <input id="importJsonInput" type="file" accept=".json" style="display:none" />
+        </div>
+      </div>
+
+      <div class="timetable-wrap" id="timetableWrap">
+        <table id="timetableGrid" aria-label="Timetable grid">
+          <thead>
+            <tr>
+              <th>Time</th>
+              <th>Mon</th>
+              <th>Tue</th>
+              <th>Wed</th>
+              <th>Thu</th>
+              <th>Fri</th>
+            </tr>
+          </thead>
+          <tbody id="gridBody">
+            <!-- Rows inserted by JS -->
+          </tbody>
+        </table>
+      </div>
+
+      <div class="legend">
+        <span class="legend-item"><span class="dot ok"></span>OK</span>
+        <span class="legend-item"><span class="dot conflict"></span>Conflict</span>
+      </div>
+    </section>
+  </main>
+
+  <!-- Modal for viewing/editing a cell -->
+  <div id="cellModal" class="modal hidden" role="dialog" aria-hidden="true">
+    <div class="modal-content">
+      <button id="closeModal" class="modal-close">✕</button>
+      <h3 id="modalTitle">Slot</h3>
+      <div id="modalBody"></div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

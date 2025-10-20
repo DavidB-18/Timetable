@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Timetable Manager (Prototype)</title>
+  <style>
+    /* ========== GENERAL STYLING ========== */
+    body {
+      font-family: "Segoe UI", sans-serif;
+      margin: 0;
+      background: #f6f8fa;
+      color: #222;
+    }
+
+    header {
+      background: #1f6feb;
+      color: white;
+      padding: 1rem 2rem;
+      text-align: center;
+      box-shadow: 0 2px 6px rgba(0,0,0,0.1);
+    }
+
+    main {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 2rem;
+      justify-content: space-around;
+      padding: 2rem;
+    }
+
+    section {
+      background: white;
+      border-radius: 12px;
+      padding: 1.5rem;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.05);
+      flex: 1 1 420px;
+      max-width: 600px;
+    }
+
+    h2 {
+      margin-top: 0;
+      color: #1f6feb;
+    }
+
+    /* ========== FORM STYLING ========== */
+    form {
+      display: grid;
+      gap: 1rem;
+    }
+
+    label {
+      font-weight: 600;
+    }
+
+    input, select, button {
+      width: 100%;
+      padding: 0.6rem;
+      border-radius: 6px;
+      border: 1px solid #ccc;
+      font-size: 0.95rem;
+    }
+
+    input:focus, select:focus {
+      outline: none;
+      border-color: #1f6feb;
+      box-shadow: 0 0 3px rgba(31,111,235,0.4);
+    }
+
+    button {
+      background: #1f6feb;
+      color: white;
+      font-weight: bold;
+      border: none;
+      cursor: pointer;
+      transition: 0.25s;
+    }
+
+    button:hover {
+      background: #1552b6;
+    }
+
+    /* ========== TIMETABLE AREA ========== */
+    #timetable {
+      overflow-x: auto;
+    }
+
+    table {
+      border-collapse: collapse;
+      width: 100%;
+      min-width: 500px;
+    }
+
+    th, td {
+      border: 1px solid #ccc;
+      padding: 0.6rem;
+      text-align: center;
+      font-size: 0.9rem;
+    }
+
+    th {
+      backgr
