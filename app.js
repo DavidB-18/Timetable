@@ -5,18 +5,20 @@
  - Auto CAPS for course code & departments
  - Random placement respecting duration & preventing lecturer/venue double-booking
  - Click cell -> view/edit/delete modal
+ - Editable time labels (double-click) & Add Time Slot button
 */
 
 // ---------- Config / Timeslots ----------
-const DAYS = ['Mon','Tue','Wed','Thu','Fri'];
-// slots have id, label, minutes length
-const SLOTS = [
+// Make SLOTS mutable so we can add/edit slots dynamically
+let SLOTS = [
   { id: 's1', label: '08:15 - 10:15', minutes: 120 },
   { id: 's2', label: '10:15 - 12:15', minutes: 120 },
   { id: 's3', label: '13:00 - 14:00', minutes: 60 },
   { id: 's4', label: '14:00 - 16:00', minutes: 120 },
   { id: 's5', label: '16:00 - 18:00', minutes: 120 },
 ];
+
+const DAYS = ['Mon','Tue','Wed','Thu','Fri'];
 
 // Data models
 let departments = ['COMPUTER SCIENCE','MATHEMATICS','PHYSICS','CHEMISTRY'];
@@ -56,6 +58,9 @@ function init(){
   // build grid
   buildGrid();
 
+  // add Add Time Slot button to grid header (only once)
+  addTimeSlotButton();
+
   // attach events
   addDeptBtn.addEventListener('click', onAddDept);
   deptSelect.addEventListener('change', onSelectDept);
@@ -70,6 +75,31 @@ function init(){
   modal.addEventListener('click', (e) => { if(e.target === modal) closeModal(); });
 
   renderIssues();
+}
+
+function addTimeSlotButton(){
+  // inject a small Add Time Slot button into the .grid-header area if not present
+  const gridHeader = document.querySelector('.grid-header');
+  if(!gridHeader) return;
+  if(document.getElementById('addTimeSlotBtn')) return; // already added
+
+  const wrapper = document.createElement('div');
+  wrapper.style.marginLeft = '12px';
+  const btn = document.createElement('button');
+  btn.id = 'addTimeSlotBtn';
+  btn.className = 'muted';
+  btn.textContent = '+ Add Time Slot';
+  btn.title = 'Add a new time slot (creates a new row)';
+  btn.addEventListener('click', onAddTimeSlot);
+  wrapper.appendChild(btn);
+
+  // append to .grid-header (keeps existing structure)
+  const actions = gridHeader.querySelector('.grid-actions');
+  if(actions) {
+    actions.parentNode.insertBefore(wrapper, actions.nextSibling);
+  } else {
+    gridHeader.appendChild(wrapper);
+  }
 }
 
 function refreshDeptSelect(){
@@ -89,6 +119,20 @@ function buildGrid(){
     const th = document.createElement('th');
     th.className = 'time-label';
     th.textContent = slot.label;
+    th.dataset.slot = slot.id;
+    // double-click to edit the time label (and minutes)
+    th.addEventListener('dblclick', () => {
+      const newLabel = prompt('Edit slot label (e.g. 08:00 - 09:00)', slot.label);
+      if(newLabel === null) return; // cancelled
+      const minutesStr = prompt('Enter slot duration in minutes (e.g. 60 or 120)', String(slot.minutes));
+      const minutes = parseInt(minutesStr, 10);
+      slot.label = newLabel.trim() || slot.label;
+      if(!Number.isNaN(minutes) && minutes > 0) slot.minutes = minutes;
+      // rebuild grid (preserves timetable entries keyed by slot.id)
+      buildGrid();
+      renderTimetable();
+      renderIssues();
+    });
     tr.appendChild(th);
 
     DAYS.forEach(day => {
@@ -203,6 +247,11 @@ function onAddCourse(e){
       const day = DAYS[Math.floor(Math.random()*DAYS.length)];
       // pick slot that has minutes >= duration
       const candidates = SLOTS.filter(s => s.minutes >= duration);
+      // if no candidate slots, break
+      if(candidates.length === 0){
+        issues.push(`No available slot fits duration for ${course.courseCode}`);
+        break;
+      }
       const slot = candidates[Math.floor(Math.random()*candidates.length)];
       const key = `${day}_${slot.id}`;
       if(tried.has(`${i}_${key}`)) continue;
@@ -502,6 +551,19 @@ function handleImportFile(e){
   };
   reader.readAsText(file);
   importJsonInput.value = ''; // reset
+}
+
+// ---------- Add Time Slot handler ----------
+function onAddTimeSlot(){
+  const label = prompt('New slot label (e.g. 08:00 - 09:00)');
+  if(!label) return;
+  const minsStr = prompt('Duration in minutes (e.g. 60)', '60');
+  const minutes = parseInt(minsStr, 10) || 60;
+  const id = `s${Date.now()}`;
+  SLOTS.push({ id, label: label.trim(), minutes });
+  // rebuild grid and keep existing timetable entries (keyed by slot ids unaffected)
+  buildGrid();
+  renderTimetable();
 }
 
 // ---------- Modal helpers ----------
