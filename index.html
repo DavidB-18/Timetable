@@ -54,8 +54,8 @@
 
         <div class="form-row">
           <label for="level">Level</label>
-          <select id="level" required>
-            <option value="">-- select level --</option>
+          <select id="level">
+            <option value="">-- select level (optional) --</option>
             <option value="100L">100L</option>
             <option value="200L">200L</option>
             <option value="300L">300L</option>
@@ -67,9 +67,10 @@
           <div style="flex:1">
             <label for="duration">Duration</label>
             <select id="duration" required>
-              <option value="random">Randomise</option>
-              <option value="60">1 hour</option>
-              <option value="120">2 hours</option>
+              <option value="">-- select duration --</option>
+              <option value="1">1 hour</option>
+              <option value="2">2 hours</option>
+              <option value="3">3 hours</option>
             </select>
           </div>
 
@@ -110,9 +111,12 @@
       <div class="grid-header">
         <h2>Timetable (Mon–Fri)</h2>
         <div class="grid-actions">
+          <button id="undoBtn" class="muted" disabled>Undo</button>
+          <button id="redoBtn" class="muted" disabled>Redo</button>
           <button id="clearTimetable" class="muted">Clear Timetable</button>
-          <button id="exportJSON" class="muted">Export JSON</button>
-          <button id="importJSONBtn" class="muted">Import JSON</button>
+          <button id="exportPDF" class="muted">Export as PDF</button>
+          <button id="exportJSON" class="muted">Export JSON Timetable</button>
+          <button id="importJSONBtn" class="muted">Import JSON Timetable</button>
           <input id="importJsonInput" type="file" accept=".json" style="display:none" />
         </div>
       </div>
@@ -121,12 +125,8 @@
         <table id="timetableGrid" aria-label="Timetable grid">
           <thead>
             <tr>
-              <th>Time</th>
-              <th>Mon</th>
-              <th>Tue</th>
-              <th>Wed</th>
-              <th>Thu</th>
-              <th>Fri</th>
+              <th>Day</th>
+              <!-- Time slots inserted by JS -->
             </tr>
           </thead>
           <tbody id="gridBody">
@@ -153,6 +153,15 @@
       <button id="closeModal" class="modal-close">✕</button>
       <h3 id="modalTitle">Slot</h3>
       <div id="modalBody"></div>
+    </div>
+  </div>
+
+  <!-- Modal for time slot actions -->
+  <div id="slotModal" class="modal hidden" role="dialog" aria-hidden="true">
+    <div class="modal-content">
+      <button id="closeSlotModal" class="modal-close">✕</button>
+      <h3 id="slotModalTitle">Time Slot</h3>
+      <div id="slotModalBody"></div>
     </div>
   </div>
 

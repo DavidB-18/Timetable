@@ -1,15 +1,22 @@
 /* === Timetable Manager — app.js ===
- - Interactive Mon-Fri grid
+ - Interactive Mon-Fri grid with days as rows, times as columns
  - Dark mode toggle (localStorage)
  - Multi-department add/remove (pills)
  - Auto CAPS for course code & departments
- - Random placement respecting duration & preventing lecturer/venue double-booking
+ - Systematic randomized placement with spanning for long, stacking for short, conflict checks
  - Click cell -> view/edit/delete modal
+ - Drag-drop courses between cells with checks
+ - Draggable time headers to reorder
+ - Undo/redo for all (inc slots)
  - Editable time labels (double-click) & Add Time Slot button
+ - Beforeunload prompt
+ - PDF export via print
+ - Time slot modal for edit/delete
+ - 12hr time format
+ - Exhaustive placement fallback
 */
 
 // ---------- Config / Timeslots ----------
-// Make SLOTS mutable so we can add/edit slots dynamically
 let SLOTS = [
   { id: 's1', label: '08:15 - 10:15', minutes: 120 },
   { id: 's2', label: '10:15 - 12:15', minutes: 120 },
@@ -22,8 +29,11 @@ const DAYS = ['Mon','Tue','Wed','Thu','Fri'];
 
 // Data models
 let departments = ['COMPUTER SCIENCE','MATHEMATICS','PHYSICS','CHEMISTRY'];
-let timetable = {}; // key = `${day}_${slotId}` -> value = courseInstance
+let timetable = {};
 let issues = [];
+let undoStack = [];
+let redoStack = [];
+let hasChanges = false;
 
 // DOM refs
 const deptSelect = document.getElementById('deptSelect');
@@ -37,72 +47,64 @@ const clearTimetableBtn = document.getElementById('clearTimetable');
 const exportJSONBtn = document.getElementById('exportJSON');
 const importJSONBtn = document.getElementById('importJSONBtn');
 const importJsonInput = document.getElementById('importJsonInput');
+const undoBtn = document.getElementById('undoBtn');
+const redoBtn = document.getElementById('redoBtn');
+const exportPDFBtn = document.getElementById('exportPDF');
 
 const modal = document.getElementById('cellModal');
 const modalBody = document.getElementById('modalBody');
 const modalTitle = document.getElementById('modalTitle');
 const closeModalBtn = document.getElementById('closeModal');
 
+const slotModal = document.getElementById('slotModal');
+const slotModalBody = document.getElementById('slotModalBody');
+const slotModalTitle = document.getElementById('slotModalTitle');
+const closeSlotModalBtn = document.getElementById('closeSlotModal');
+
 let selectedDeptSet = new Set();
+let draggedCourse = null;
+let draggedSlot = null;
 
 // --------- Initialization ----------
 function init(){
-  // theme
+  SLOTS.sort((a,b) => a.label.localeCompare(b.label));
+
   const theme = localStorage.getItem('tm_theme') || 'light';
-  document.documentElement.setAttribute('data-theme', theme === 'dark' ? 'dark' : 'light');
+  document.documentElement.setAttribute('data-theme', theme);
   themeToggle.textContent = theme === 'dark' ? '☀️' : '🌙';
 
-  // fill department select
   refreshDeptSelect();
 
-  // build grid
   buildGrid();
 
-  // add Add Time Slot button to grid header (only once)
-  addTimeSlotButton();
+  if(addDeptBtn) addDeptBtn.addEventListener('click', onAddDept);
+  if(deptSelect) deptSelect.addEventListener('change', onSelectDept);
+  if(form) form.addEventListener('submit', onAddCourse);
+  const clearFormBtn = document.getElementById('clearFormBtn');
+  if(clearFormBtn) clearFormBtn.addEventListener('click', () => form.reset());
+  if(themeToggle) themeToggle.addEventListener('click', toggleTheme);
+  if(clearTimetableBtn) clearTimetableBtn.addEventListener('click', clearTimetable);
+  if(exportJSONBtn) exportJSONBtn.addEventListener('click', exportJSON);
+  if(importJSONBtn) importJSONBtn.addEventListener('click', () => importJsonInput.click());
+  if(importJsonInput) importJsonInput.addEventListener('change', handleImportFile);
+  if(closeModalBtn) closeModalBtn.addEventListener('click', closeModal);
+  if(modal) modal.addEventListener('click', (e) => { if(e.target === modal) closeModal(); });
+  if(undoBtn) undoBtn.addEventListener('click', undo);
+  if(redoBtn) redoBtn.addEventListener('click', redo);
+  const addTimeSlotBtn = document.getElementById('addTimeSlotBtn');
+  if(addTimeSlotBtn) addTimeSlotBtn.addEventListener('click', openAddTimeSlotModal);
+  if(exportPDFBtn) exportPDFBtn.addEventListener('click', () => window.print());
+  if(closeSlotModalBtn) closeSlotModalBtn.addEventListener('click', closeSlotModal);
+  if(slotModal) slotModal.addEventListener('click', (e) => { if(e.target === slotModal) closeSlotModal(); });
 
-  // attach events
-  addDeptBtn.addEventListener('click', onAddDept);
-  deptSelect.addEventListener('change', onSelectDept);
-  form.addEventListener('submit', onAddCourse);
-  document.getElementById('clearFormBtn')?.addEventListener('click', () => form.reset());
-  themeToggle.addEventListener('click', toggleTheme);
-  clearTimetableBtn.addEventListener('click', clearTimetable);
-  exportJSONBtn.addEventListener('click', exportJSON);
-  importJSONBtn.addEventListener('click', () => importJsonInput.click());
-  importJsonInput.addEventListener('change', handleImportFile);
-  closeModalBtn.addEventListener('click', closeModal);
-  modal.addEventListener('click', (e) => { if(e.target === modal) closeModal(); });
+  window.onbeforeunload = () => hasChanges ? 'Changes will be lost. Continue?' : null;
 
   renderIssues();
-}
-
-function addTimeSlotButton(){
-  // inject a small Add Time Slot button into the .grid-header area if not present
-  const gridHeader = document.querySelector('.grid-header');
-  if(!gridHeader) return;
-  if(document.getElementById('addTimeSlotBtn')) return; // already added
-
-  const wrapper = document.createElement('div');
-  wrapper.style.marginLeft = '12px';
-  const btn = document.createElement('button');
-  btn.id = 'addTimeSlotBtn';
-  btn.className = 'muted';
-  btn.textContent = '+ Add Time Slot';
-  btn.title = 'Add a new time slot (creates a new row)';
-  btn.addEventListener('click', onAddTimeSlot);
-  wrapper.appendChild(btn);
-
-  // append to .grid-header (keeps existing structure)
-  const actions = gridHeader.querySelector('.grid-actions');
-  if(actions) {
-    actions.parentNode.insertBefore(wrapper, actions.nextSibling);
-  } else {
-    gridHeader.appendChild(wrapper);
-  }
+  updateUndoRedoButtons();
 }
 
 function refreshDeptSelect(){
+  if(!deptSelect) return;
   deptSelect.innerHTML = `<option value="">-- select department --</option>`;
   departments.forEach(d => {
     const opt = document.createElement('option');
@@ -112,35 +114,54 @@ function refreshDeptSelect(){
   });
 }
 
+function to12hr(timeStr) {
+  const [start, end] = timeStr.split(' - ');
+  const convert = t => {
+    let [h, m] = t.split(':');
+    h = parseInt(h);
+    const ampm = h >= 12 ? 'PM' : 'AM';
+    h = h % 12 || 12;
+    return `${h}:${m} ${ampm}`;
+  };
+  return `${convert(start)} - ${convert(end)}`;
+}
+
 function buildGrid(){
-  gridBody.innerHTML = '';
+  const thead = document.querySelector('#timetableGrid thead tr');
+  if(!thead) return;
+  thead.innerHTML = '<th>Day</th>';
   SLOTS.forEach(slot => {
-    const tr = document.createElement('tr');
     const th = document.createElement('th');
     th.className = 'time-label';
-    th.textContent = slot.label;
-    th.dataset.slot = slot.id;
-    // double-click to edit the time label (and minutes)
-    th.addEventListener('dblclick', () => {
-      const newLabel = prompt('Edit slot label (e.g. 08:00 - 09:00)', slot.label);
-      if(newLabel === null) return; // cancelled
-      const minutesStr = prompt('Enter slot duration in minutes (e.g. 60 or 120)', String(slot.minutes));
-      const minutes = parseInt(minutesStr, 10);
-      slot.label = newLabel.trim() || slot.label;
-      if(!Number.isNaN(minutes) && minutes > 0) slot.minutes = minutes;
-      // rebuild grid (preserves timetable entries keyed by slot.id)
-      buildGrid();
-      renderTimetable();
-      renderIssues();
-    });
+    th.textContent = to12hr(slot.label);
+    th.dataset.slotId = slot.id;
+    th.draggable = true;
+    th.addEventListener('dragstart', onSlotDragStart);
+    th.addEventListener('dragover', onSlotDragOver);
+    th.addEventListener('drop', onSlotDrop);
+    th.addEventListener('click', () => openSlotModal(slot));
+    thead.appendChild(th);
+  });
+
+  if(!gridBody) return;
+  gridBody.innerHTML = '';
+  DAYS.forEach(day => {
+    const tr = document.createElement('tr');
+    const th = document.createElement('th');
+    th.textContent = day;
     tr.appendChild(th);
 
-    DAYS.forEach(day => {
+    SLOTS.forEach(slot => {
       const td = document.createElement('td');
       td.dataset.day = day;
       td.dataset.slot = slot.id;
-      td.addEventListener('click', () => onCellClick(day, slot.id));
-      // create container for course cards
+      td.style.setProperty('--slot-minutes', slot.minutes);
+      td.addEventListener('click', (e) => {
+        e.stopPropagation();
+        onCellClick(day, slot.id);
+      });
+      td.addEventListener('dragover', onDragOver);
+      td.addEventListener('drop', onDrop);
       const inner = document.createElement('div');
       inner.className = 'cell-inner';
       td.appendChild(inner);
@@ -150,6 +171,88 @@ function buildGrid(){
     gridBody.appendChild(tr);
   });
   renderTimetable();
+}
+
+// Slot modal for edit
+function openSlotModal(slot){
+  slotModalTitle.textContent = `Time Slot: ${to12hr(slot.label)}`;
+  slotModalBody.innerHTML = `
+    <form id="editSlotForm">
+      <div style="margin-bottom:8px"><label>Label (e.g. 08:00 - 09:00)</label><input id="s_label" value="${slot.label}" required /></div>
+      <div style="margin-bottom:8px"><label>Duration (mins)</label><input id="s_minutes" type="number" value="${slot.minutes}" min="30" required /></div>
+      <div style="margin-top:10px; display:flex; gap:8px;">
+        <button type="submit" class="primary">Save</button>
+        <button type="button" id="deleteSlotBtn" class="muted">Delete</button>
+        <button type="button" id="cancelSlot" class="muted">Cancel</button>
+      </div>
+    </form>
+  `;
+  document.getElementById('cancelSlot').addEventListener('click', closeSlotModal);
+  document.getElementById('editSlotForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    pushUndo();
+    hasChanges = true;
+    slot.label = document.getElementById('s_label').value.trim();
+    slot.minutes = parseInt(document.getElementById('s_minutes').value, 10);
+    buildGrid();
+    renderTimetable();
+    renderIssues();
+    closeSlotModal();
+  });
+  document.getElementById('deleteSlotBtn').addEventListener('click', () => {
+    if(confirm('Delete this time slot?')){
+      pushUndo();
+      hasChanges = true;
+      SLOTS = SLOTS.filter(s => s.id !== slot.id);
+      Object.keys(timetable).forEach(k => {
+        if(k.endsWith(`_${slot.id}`)) delete timetable[k];
+      });
+      buildGrid();
+      renderTimetable();
+      renderIssues();
+      closeSlotModal();
+    }
+  });
+
+  slotModal.classList.remove('hidden');
+  slotModal.setAttribute('aria-hidden','false');
+}
+
+// Add time slot modal
+function openAddTimeSlotModal(){
+  slotModalTitle.textContent = 'Add Time Slot';
+  slotModalBody.innerHTML = `
+    <form id="addSlotForm">
+      <div style="margin-bottom:8px"><label>Label (e.g. 08:00 - 09:00)</label><input id="s_label" required /></div>
+      <div style="margin-bottom:8px"><label>Duration (mins)</label><input id="s_minutes" type="number" min="30" required value="60" /></div>
+      <div style="margin-top:10px; display:flex; gap:8px;">
+        <button type="submit" class="primary">Add</button>
+        <button type="button" id="cancelAddSlot" class="muted">Cancel</button>
+      </div>
+    </form>
+  `;
+  document.getElementById('cancelAddSlot').addEventListener('click', closeSlotModal);
+  document.getElementById('addSlotForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    pushUndo();
+    hasChanges = true;
+    const label = document.getElementById('s_label').value.trim();
+    const minutes = parseInt(document.getElementById('s_minutes').value, 10);
+    const id = `s${Date.now()}`;
+    SLOTS.push({ id, label, minutes });
+    SLOTS.sort((a,b) => a.label.localeCompare(b.label));
+    buildGrid();
+    renderTimetable();
+    closeSlotModal();
+  });
+
+  slotModal.classList.remove('hidden');
+  slotModal.setAttribute('aria-hidden','false');
+}
+
+function closeSlotModal(){
+  slotModal.classList.add('hidden');
+  slotModal.setAttribute('aria-hidden','true');
 }
 
 // ---------- UI: Dept pills ----------
@@ -180,6 +283,7 @@ function selectDept(deptName){
 }
 
 function renderSelectedDepts(){
+  if(!selectedDeptsWrap) return;
   selectedDeptsWrap.innerHTML = '';
   if(selectedDeptSet.size === 0){
     selectedDeptsWrap.innerHTML = `<div class="dept-pill" style="background:transparent;color:var(--muted);font-weight:600">No department selected</div>`;
@@ -200,32 +304,27 @@ function renderSelectedDepts(){
 // ---------- Add Course & Placement ----------
 function onAddCourse(e){
   e.preventDefault();
-  // gather values and normalize
-  const courseCodeInput = document.getElementById('courseCode');
-  const courseCode = courseCodeInput.value.trim().toUpperCase();
-  const lecturer = document.getElementById('lecturer').value.trim(); // case-sensitive warning
+  pushUndo();
+  hasChanges = true;
+  const courseCode = document.getElementById('courseCode').value.trim().toUpperCase();
+  const lecturer = document.getElementById('lecturer').value.trim();
   const venue = document.getElementById('venue').value.trim().toUpperCase();
-  const level = document.getElementById('level').value;
-  let duration = document.getElementById('duration').value;
+  const level = document.getElementById('level').value || 'N/A';
+  const durationHours = document.getElementById('duration').value;
   let lecturesPerWeek = document.getElementById('lecturesPerWeek').value;
 
-  if (!courseCode || !lecturer || !venue || !level || selectedDeptSet.size === 0){
-    alert('Please fill required fields and select at least one department.');
+  if (!courseCode || !lecturer || !venue || !durationHours){
+    alert('Please fill required fields and select duration.');
     return;
   }
 
-  // normalize random choices
-  if(duration === 'random'){
-    duration = (Math.random() < 0.5) ? '60' : '120';
-  }
-  duration = Number(duration);
+  const duration = Number(durationHours) * 60;
 
   if(lecturesPerWeek === 'random'){
     lecturesPerWeek = Math.floor(Math.random()*3)+1;
   }
   lecturesPerWeek = Number(lecturesPerWeek);
 
-  // create course object
   const course = {
     courseCode, lecturer, venue, level,
     durationMinutes: duration,
@@ -233,182 +332,381 @@ function onAddCourse(e){
     departments: Array.from(selectedDeptSet)
   };
 
-  // attempt placement: try to place `lecturesPerWeek` times on different day-slot combinations
-  const placements = [];
-  const tried = new Set();
-  let attempts = 0;
-  for(let i=0;i<lecturesPerWeek;i++){
-    let placed = false;
-    let localAttempts = 0;
-    while(!placed && localAttempts < 200){
-      localAttempts++;
-      attempts++;
-      // pick random day and random slot that fits duration
-      const day = DAYS[Math.floor(Math.random()*DAYS.length)];
-      // pick slot that has minutes >= duration
-      const candidates = SLOTS.filter(s => s.minutes >= duration);
-      // if no candidate slots, break
-      if(candidates.length === 0){
-        issues.push(`No available slot fits duration for ${course.courseCode}`);
-        break;
-      }
-      const slot = candidates[Math.floor(Math.random()*candidates.length)];
-      const key = `${day}_${slot.id}`;
-      if(tried.has(`${i}_${key}`)) continue;
-
-      // check availability constraints: no same venue or lecturer at same slot
-      const existing = timetable[key];
-      if(existing){
-        // conflict — skip
-        tried.add(`${i}_${key}`);
-        continue;
-      }
-
-      // Also ensure lecturer not scheduled elsewhere same slot across whole timetables
-      const lecturerConflict = checkLecturerConflict(day, slot.id, course.lecturer);
-      if(lecturerConflict){
-        tried.add(`${i}_${key}`);
-        continue;
-      }
-
-      // Ok place
-      const inst = {
-        id: `${course.courseCode}_${Date.now()}_${i}`,
-        courseCode: course.courseCode,
-        lecturer: course.lecturer,
-        venue: course.venue,
-        level: course.level,
-        departments: course.departments,
-        durationMinutes: course.durationMinutes,
-        generated: true
-      };
-      timetable[key] = inst;
-      placements.push({ day, slotId: slot.id, inst });
-      placed = true;
+  let placed = 0;
+  for(let i=0; i<lecturesPerWeek; i++){
+    if(placeCourseInstance(course, true)){ // Random try
+      placed++;
     }
-    if(!placed){
-      issues.push(`Could not place ${course.courseCode} (one instance). Please use manual edit.`);
+  }
+  for(let i=placed; i<lecturesPerWeek; i++){
+    if(placeCourseInstance(course, false)){ // Exhaustive
+      placed++;
+    } else {
+      issues.push(`Could not place instance ${i+1} of ${course.courseCode}.`);
     }
   }
 
-  // update UI
   renderTimetable();
   renderIssues();
+  updateUndoRedoButtons();
 
-  // reset form & de-select departments
   form.reset();
   selectedDeptSet.clear();
   renderSelectedDepts();
 }
 
-// check lecturer conflict
-function checkLecturerConflict(day, slotId, lecturer){
-  const key = `${day}_${slotId}`;
-  const item = timetable[key];
-  if(item && item.lecturer === lecturer) return true;
+function placeCourseInstance(course, randomMode = true){
+  const needed = findNeededSlots(course.durationMinutes);
+  if(needed === 0) return false;
+
+  let daysOrder = [...DAYS];
+  let startsOrder = Array.from({length: SLOTS.length}, (_, i) => i);
+  if(randomMode){
+    daysOrder.sort(() => Math.random() - 0.5);
+    startsOrder.sort(() => Math.random() - 0.5);
+  }
+
+  for(const day of daysOrder){
+    if(hasCourseOnDay(day, course.courseCode)) continue;
+
+    for(const startIdx of startsOrder){
+      if(startIdx > SLOTS.length - needed) continue;
+      const consec = getConsecutiveSlots(day, startIdx, needed);
+      if(consec){
+        const sum = consec.reduce((s, sl) => s + sl.minutes, 0);
+        if(sum < course.durationMinutes) continue;
+        if(!hasConflictInSlot(day, SLOTS[startIdx].id, course)){
+          const inst = {...course, id: `${course.courseCode}_${Date.now()}_${Math.random().toString(36).slice(2)}`};
+          const startKey = `${day}_${SLOTS[startIdx].id}`;
+          if(!timetable[startKey]) timetable[startKey] = {courses: [], spannedBy: null};
+          timetable[startKey].courses.push(inst);
+          for(let j=1; j<needed; j++){
+            const spanKey = `${day}_${consec[j].id}`;
+            timetable[spanKey] = {courses: [], spannedBy: startKey};
+          }
+          return true;
+        }
+      }
+    }
+  }
   return false;
+}
+
+function hasCourseOnDay(day, courseCode){
+  return SLOTS.some(slot => {
+    const key = `${day}_${slot.id}`;
+    return timetable[key]?.courses?.some(c => c.courseCode === courseCode);
+  });
+}
+
+function findNeededSlots(duration){
+  let minCount = Infinity;
+  for(let start=0; start<SLOTS.length; start++){
+    let sum = 0;
+    let count = 0;
+    while(sum < duration && start + count < SLOTS.length){
+      sum += SLOTS[start + count].minutes;
+      count++;
+    }
+    if(sum >= duration) minCount = Math.min(minCount, count);
+  }
+  return minCount === Infinity ? 0 : minCount;
+}
+
+function getConsecutiveSlots(day, startIdx, needed){
+  const consec = SLOTS.slice(startIdx, startIdx + needed);
+  if(consec.length < needed) return null;
+  for(let i=0; i<needed; i++){
+    const key = `${day}_${SLOTS[startIdx + i].id}`;
+    if(timetable[key] && (timetable[key].courses?.length > 0 || timetable[key].spannedBy)) return null;
+  }
+  return consec;
+}
+
+// ---------- Conflict Checks ----------
+function hasConflictInSlot(day, slotId, newInst){
+  const key = `${day}_${slotId}`;
+  const slotData = timetable[key] || {courses: []};
+  const currentSum = slotData.courses.reduce((sum, c) => sum + c.durationMinutes, 0);
+  const slotMinutes = SLOTS.find(s => s.id === slotId).minutes;
+  if(currentSum + newInst.durationMinutes > slotMinutes) return true;
+  for(const inst of slotData.courses){
+    if(inst.lecturer === newInst.lecturer) return true;
+    if(inst.venue === newInst.venue) return true;
+    if(inst.level === newInst.level && inst.departments.some(d => newInst.departments.includes(d))) return true;
+  }
+  return false;
+}
+
+function detectConflictsForSlot(day, slotId){
+  const key = `${day}_${slotId}`;
+  const slotData = timetable[key] || {courses: []};
+  let hasConflict = false;
+  const currentSum = slotData.courses.reduce((sum, c) => sum + c.durationMinutes, 0);
+  const slotMinutes = SLOTS.find(s => s.id === slotId).minutes;
+  if(currentSum > slotMinutes) hasConflict = true;
+  for(let i=0; i<slotData.courses.length; i++){
+    for(let j=i+1; j<slotData.courses.length; j++){
+      const a = slotData.courses[i];
+      const b = slotData.courses[j];
+      if(a.lecturer === b.lecturer || a.venue === b.venue ||
+         (a.level === b.level && a.departments.some(d => b.departments.includes(d)))){
+        hasConflict = true;
+      }
+    }
+  }
+  return hasConflict;
 }
 
 // ---------- Render Timetable ----------
 function renderTimetable(){
-  // clear all cells
-  document.querySelectorAll('#timetableGrid td').forEach(td => {
-    td.querySelector('.cell-inner').innerHTML = '';
-  });
+  document.querySelectorAll('#timetableGrid td .cell-inner').forEach(inner => inner.innerHTML = '');
 
-  // populate
-  for(const key in timetable){
-    const [day, slotId] = key.split('_');
-    const td = document.querySelector(`#timetableGrid td[data-day="${day}"][data-slot="${slotId}"]`);
-    if(!td) continue;
-    const inst = timetable[key];
-    const card = document.createElement('div');
-    card.className = 'course-card ok';
-    card.dataset.key = key;
-    // basic conflict detection: if venue or lecturer duplicates anywhere same slot -> conflict style
-    const hasConflict = detectConflictForInstance(day, slotId, inst);
-    card.className = hasConflict ? 'course-card conflict' : 'course-card ok';
+  DAYS.forEach(day => {
+    SLOTS.forEach((slot, slotIdx) => {
+      const td = document.querySelector(`td[data-day="${day}"][data-slot="${slot.id}"]`);
+      if(!td) return;
+      td.style.height = `${slot.minutes / 60 * 40}px`;
+      const key = `${day}_${slot.id}`;
+      const slotData = timetable[key];
 
-    /* display in strict vertical order: course name, venue, lecturer */
-    card.innerHTML = `
-      <span class="course-title">${inst.courseCode}</span>
-      <span class="course-meta">${inst.venue}</span>
-      <span class="course-meta">${inst.lecturer}</span>
-      <span class="course-meta" style="font-weight:600">${inst.departments.join(', ')} • ${inst.level}</span>
-    `;
-    card.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      openModalForKey(key);
+      if(slotData && slotData.spannedBy){
+        td.classList.add('spanned');
+        td.style.display = 'none';
+        const startSlotId = slotData.spannedBy.split('_')[1];
+        const startTd = document.querySelector(`td[data-day="${day}"][data-slot="${startSlotId}"]`);
+        if(startTd){
+          const currentSpan = parseInt(startTd.getAttribute('rowspan') || '1');
+          startTd.setAttribute('rowspan', currentSpan + 1);
+        }
+        return;
+      }
+
+      td.classList.remove('spanned');
+      td.style.display = '';
+      td.removeAttribute('rowspan');
+
+      if(!slotData || !slotData.courses || slotData.courses.length === 0) return;
+
+      const hasConflict = detectConflictsForSlot(day, slot.id);
+      slotData.courses.forEach(inst => {
+        const card = document.createElement('div');
+        card.className = hasConflict ? 'course-card conflict' : 'course-card ok';
+        card.dataset.key = key;
+        card.dataset.instId = inst.id;
+        card.draggable = true;
+        card.addEventListener('dragstart', onDragStart);
+        card.innerHTML = `
+          <span class="course-title">${inst.courseCode}</span>
+          <span class="course-meta">${inst.venue}</span>
+          <span class="course-meta">${inst.lecturer}</span>
+          <span class="course-meta" style="font-weight:600">${inst.departments.join(', ')} • ${inst.level} • ${inst.durationMinutes / 60} hours</span>
+        `;
+        card.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          openModalForKey(key, inst.id);
+        });
+        td.querySelector('.cell-inner').appendChild(card);
+      });
+
+      const spannedCount = calculateSpannedCount(key);
+      if(spannedCount > 1){
+        td.setAttribute('rowspan', spannedCount);
+      }
     });
+  });
+}
 
-    td.querySelector('.cell-inner').appendChild(card);
+function calculateSpannedCount(startKey){
+  let count = 1;
+  const [day] = startKey.split('_');
+  const startIdx = SLOTS.findIndex(s => s.id === startKey.split('_')[1]);
+  for(let i=1; i<SLOTS.length - startIdx; i++){
+    const nextKey = `${day}_${SLOTS[startIdx + i].id}`;
+    if(timetable[nextKey] && timetable[nextKey].spannedBy === startKey){
+      count++;
+    } else {
+      break;
+    }
+  }
+  return count;
+}
+
+// ---------- Drag-Drop for Courses ----------
+function onDragStart(e){
+  draggedCourse = {
+    key: e.target.dataset.key,
+    instId: e.target.dataset.instId
+  };
+  e.dataTransfer.effectAllowed = 'move';
+  e.dataTransfer.setData('text/plain', '');
+  const img = new Image();
+  img.src = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';
+  e.dataTransfer.setDragImage(img, 0, 0);
+}
+
+function onDragOver(e){
+  e.preventDefault();
+}
+
+function onDrop(e){
+  e.preventDefault();
+  if(!draggedCourse) return;
+  const targetTd = e.target.closest('td');
+  if(!targetTd) return;
+  const targetDay = targetTd.dataset.day;
+  const targetSlot = targetTd.dataset.slot;
+  const targetKey = `${targetDay}_${targetSlot}`;
+
+  if(timetable[targetKey]?.spannedBy || targetKey === draggedCourse.key) return;
+
+  pushUndo();
+  hasChanges = true;
+
+  const sourceSlot = timetable[draggedCourse.key];
+  const inst = sourceSlot.courses.find(c => c.id === draggedCourse.instId);
+  sourceSlot.courses = sourceSlot.courses.filter(c => c.id !== draggedCourse.instId);
+
+  cleanSpSpans(draggedCourse.key);
+
+  if(!placeInstanceInSlot(targetKey, inst)){
+    issues.push(`Conflict when moving ${inst.courseCode}.`);
+  } else {
+    // Force re-render to ensure drop shows
+    renderTimetable();
+  }
+
+  renderIssues();
+  updateUndoRedoButtons();
+  draggedCourse = null;
+}
+
+function placeInstanceInSlot(key, inst){
+  const [day, slotId] = key.split('_');
+  const startIdx = SLOTS.findIndex(s => s.id === slotId);
+  const needed = findNeededSlots(inst.durationMinutes);
+  if(needed > 1){
+    const consec = getConsecutiveSlots(day, startIdx, needed);
+    if(!consec) return false;
+    const sum = consec.reduce((s, sl) => s + sl.minutes, 0);
+    if(sum < inst.durationMinutes) return false;
+    if(hasConflictInSlot(day, slotId, inst)) return false;
+
+    if(!timetable[key]) timetable[key] = {courses: [], spannedBy: null};
+    timetable[key].courses.push(inst);
+
+    for(let j=1; j<needed; j++){
+      const spanKey = `${day}_${consec[j].id}`;
+      timetable[spanKey] = {courses: [], spannedBy: key};
+    }
+  } else {
+    if(hasConflictInSlot(day, slotId, inst)) return false;
+    if(!timetable[key]) timetable[key] = {courses: [], spannedBy: null};
+    timetable[key].courses.push(inst);
+  }
+  return true;
+}
+
+function cleanSpSpans(key){
+  const [day] = key.split('_');
+  const startIdx = SLOTS.findIndex(s => s.id === key.split('_')[1]);
+  for(let i=1; i<SLOTS.length - startIdx; i++){
+    const nextKey = `${day}_${SLOTS[startIdx + i].id}`;
+    if(timetable[nextKey]?.spannedBy === key){
+      delete timetable[nextKey];
+    } else {
+      break;
+    }
   }
 }
 
-// detect conflicts: same lecturer or venue in same slot across days? we only check same slot across whole timetable
-function detectConflictForInstance(day, slotId, inst){
-  // check entire timetable for another item with same slot and same lecturer or venue (excluding itself)
-  for(const k in timetable){
-    if(k === `${day}_${slotId}`) continue;
-    // if same slot id but different day -> not conflict; we only flag exact same day+slot double place (we prevented that).
-  }
-  // double-check: search same day+slot for duplicates (shouldn't happen)
-  let countSameSlot = 0;
-  for(const d of DAYS){
-    const key = `${d}_${slotId}`;
-    if(timetable[key] && (timetable[key].lecturer === inst.lecturer || timetable[key].venue === inst.venue)){
-      // only conflict if day is same (we already ensured unique per cell)
-    }
-  }
-  // For UI we return false (no complex cross-faculty check implemented in this prototype)
-  return false;
+// ---------- Slot Drag Reorder ----------
+function onSlotDragStart(e){
+  draggedSlot = e.target.dataset.slotId;
+  e.dataTransfer.setData('text/plain', '');
+}
+
+function onSlotDragOver(e){
+  e.preventDefault();
+}
+
+function onSlotDrop(e){
+  e.preventDefault();
+  const targetSlotId = e.target.dataset.slotId;
+  if(!draggedSlot || draggedSlot === targetSlotId) return;
+
+  pushUndo();
+  hasChanges = true;
+
+  const fromIdx = SLOTS.findIndex(s => s.id === draggedSlot);
+  const toIdx = SLOTS.findIndex(s => s.id === targetSlotId);
+  const [moved] = SLOTS.splice(fromIdx, 1);
+  SLOTS.splice(toIdx, 0, moved);
+
+  buildGrid();
+  renderTimetable();
+  draggedSlot = null;
 }
 
 // ---------- Cell interactions ----------
 function onCellClick(day, slotId){
   const key = `${day}_${slotId}`;
-  const content = timetable[key];
+  if(timetable[key]?.spannedBy) return;
   openModalForKey(key);
 }
 
-function openModalForKey(key){
-  modalTitle.textContent = `Slot: ${key.replace('_',' @ ')}`;
-  modalBody.innerHTML = '';
-
+function openModalForKey(key, instId = null){
   const [day, slotId] = key.split('_');
   const slot = SLOTS.find(s => s.id === slotId);
-  const cell = timetable[key];
+  modalTitle.textContent = `Slot: ${day} @ ${to12hr(slot.label)}`;
+  modalBody.innerHTML = '';
 
-  if(!cell){
-    // empty slot -> show quick add option
-    modalBody.innerHTML = `<p>Empty slot (${day} • ${slot.label}).</p>
+  const slotData = timetable[key] || {courses: []};
+
+  if(slotData.courses.length === 0){
+    modalBody.innerHTML = `<p>Empty slot. Drag courses here or quick add.</p>
       <p><button id="quickAddBtn" class="primary">Quick add course here</button></p>`;
-    document.getElementById('quickAddBtn').addEventListener('click', () => quickAddToSlot(day, slotId));
+    const quickAddBtn = document.getElementById('quickAddBtn');
+    if(quickAddBtn) quickAddBtn.addEventListener('click', () => quickAddToSlot(key));
   } else {
-    // show details and actions: edit or delete
-    const html = `
-      <div style="margin-bottom:8px"><strong>${cell.courseCode}</strong></div>
-      <div style="font-size:13px; color:var(--muted)"><strong>Venue:</strong> ${cell.venue}</div>
-      <div style="font-size:13px; color:var(--muted)"><strong>Lecturer:</strong> ${cell.lecturer}</div>
-      <div style="font-size:13px; color:var(--muted)"><strong>Departments:</strong> ${cell.departments.join(', ')}</div>
-      <div style="margin-top:10px; display:flex; gap:8px;">
-        <button id="editSlotBtn" class="primary">Edit</button>
-        <button id="deleteSlotBtn" class="muted">Delete</button>
-      </div>
-    `;
+    let html = '';
+    slotData.courses.forEach(inst => {
+      html += `
+        <div style="margin-bottom:12px; border-bottom:1px solid rgba(0,0,0,0.1);">
+          <div style="margin-bottom:4px"><strong>${inst.courseCode}</strong></div>
+          <div style="font-size:13px; color:var(--muted)"><strong>Venue:</strong> ${inst.venue}</div>
+          <div style="font-size:13px; color:var(--muted)"><strong>Lecturer:</strong> ${inst.lecturer}</div>
+          <div style="font-size:13px; color:var(--muted)"><strong>Departments:</strong> ${inst.departments.join(', ')}</div>
+          <div style="font-size:13px; color:var(--muted)"><strong>Duration:</strong> ${inst.durationMinutes / 60} hours</div>
+          <div style="margin-top:10px; display:flex; gap:8px;">
+            <button class="primary edit-btn" data-inst="${inst.id}">Edit</button>
+            <button class="muted delete-btn" data-inst="${inst.id}">Delete</button>
+          </div>
+        </div>
+      `;
+    });
     modalBody.innerHTML = html;
 
-    document.getElementById('deleteSlotBtn').addEventListener('click', () => {
-      if(confirm('Delete this slot?')){
-        delete timetable[key];
-        renderTimetable();
-        renderIssues();
-        closeModal();
-      }
+    modalBody.querySelectorAll('.delete-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        if(confirm('Delete this course?')){
+          pushUndo();
+          hasChanges = true;
+          slotData.courses = slotData.courses.filter(c => c.id !== btn.dataset.inst);
+          cleanSpSpans(key);
+          renderTimetable();
+          renderIssues();
+          updateUndoRedoButtons();
+          closeModal();
+        }
+      });
     });
 
-    document.getElementById('editSlotBtn').addEventListener('click', () => {
-      openEditFormInModal(key);
+    modalBody.querySelectorAll('.edit-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const inst = slotData.courses.find(c => c.id === btn.dataset.inst);
+        openEditFormInModal(key, inst);
+      });
     });
   }
 
@@ -416,76 +714,114 @@ function openModalForKey(key){
   modal.setAttribute('aria-hidden','false');
 }
 
-function quickAddToSlot(day, slotId){
-  // open a small prefilled add form inside modal
+function quickAddToSlot(key){
   modalBody.innerHTML = `
     <form id="quickAddForm">
       <div style="margin-bottom:8px"><label>Course Code</label><input id="q_courseCode" required /></div>
-      <div style="margin-bottom:8px"><label>Lecturer (case sensitive)</label><input id="q_lecturer" required /></div>
+      <div style="margin-bottom:8px"><label>Lecturer</label><input id="q_lecturer" required /></div>
       <div style="margin-bottom:8px"><label>Venue</label><input id="q_venue" required /></div>
+      <div style="margin-bottom:8px"><label>Duration</label>
+        <select id="q_duration" required>
+          <option value="">-- select --</option>
+          <option value="1">1 hour</option>
+          <option value="2">2 hours</option>
+          <option value="3">3 hours</option>
+        </select>
+      </div>
       <div style="display:flex; gap:8px"><button type="submit" class="primary">Add</button><button id="qCancel" type="button" class="muted">Cancel</button></div>
     </form>
   `;
   document.getElementById('qCancel').addEventListener('click', closeModal);
-  document.getElementById('quickAddForm').addEventListener('submit', (e) => {
+  const quickAddForm = document.getElementById('quickAddForm');
+  if(quickAddForm) quickAddForm.addEventListener('submit', (e) => {
     e.preventDefault();
+    pushUndo();
+    hasChanges = true;
     const courseCode = document.getElementById('q_courseCode').value.trim().toUpperCase();
     const lecturer = document.getElementById('q_lecturer').value.trim();
     const venue = document.getElementById('q_venue').value.trim().toUpperCase();
+    const durationHours = document.getElementById('q_duration').value;
 
-    if(!courseCode || !lecturer || !venue) { alert('fill fields'); return; }
+    if(!courseCode || !lecturer || !venue || !durationHours) { alert('Fill fields'); return; }
+
+    const duration = Number(durationHours) * 60;
 
     const inst = {
       id: `${courseCode}_${Date.now()}`,
       courseCode, lecturer, venue,
       departments: ['MANUAL'],
       level: 'N/A',
-      durationMinutes: SLOTS.find(s=>s.id===slotId).minutes,
-      generated: false
+      durationMinutes: duration
     };
-    timetable[`${day}_${slotId}`] = inst;
-    renderTimetable();
-    renderIssues();
-    closeModal();
+
+    if(placeInstanceInSlot(key, inst)){
+      renderTimetable();
+      renderIssues();
+      updateUndoRedoButtons();
+      closeModal();
+    } else {
+      alert('Conflict or no fit.');
+    }
   });
 }
 
-function openEditFormInModal(key){
-  const inst = timetable[key];
+function openEditFormInModal(key, inst){
   modalBody.innerHTML = `
     <form id="editForm">
       <div style="margin-bottom:8px"><label>Course Code</label><input id="e_courseCode" value="${inst.courseCode}" required /></div>
-      <div style="margin-bottom:8px"><label>Lecturer (case sensitive)</label><input id="e_lecturer" value="${inst.lecturer}" required /></div>
+      <div style="margin-bottom:8px"><label>Lecturer</label><input id="e_lecturer" value="${inst.lecturer}" required /></div>
       <div style="margin-bottom:8px"><label>Venue</label><input id="e_venue" value="${inst.venue}" required /></div>
-      <div style="margin-bottom:8px"><label>Departments (comma separated)</label><input id="e_depts" value="${inst.departments.join(', ')}" /></div>
+      <div style="margin-bottom:8px"><label>Departments (comma sep)</label><input id="e_depts" value="${inst.departments.join(', ')}" /></div>
+      <div style="margin-bottom:8px"><label>Duration</label>
+        <select id="e_duration" required>
+          <option value="1" ${inst.durationMinutes === 60 ? 'selected' : ''}>1 hour</option>
+          <option value="2" ${inst.durationMinutes === 120 ? 'selected' : ''}>2 hours</option>
+          <option value="3" ${inst.durationMinutes === 180 ? 'selected' : ''}>3 hours</option>
+        </select>
+      </div>
       <div style="margin-top:8px; display:flex; gap:8px;">
         <button type="submit" class="primary">Save</button>
         <button id="cancelEdit" type="button" class="muted">Cancel</button>
       </div>
     </form>
   `;
-  document.getElementById('cancelEdit').addEventListener('click', () => openModalForKey(key));
+  document.getElementById('cancelEdit').addEventListener('click', closeModal);
   document.getElementById('editForm').addEventListener('submit', (e) => {
     e.preventDefault();
+    pushUndo();
+    hasChanges = true;
     const courseCode = document.getElementById('e_courseCode').value.trim().toUpperCase();
     const lecturer = document.getElementById('e_lecturer').value.trim();
     const venue = document.getElementById('e_venue').value.trim().toUpperCase();
     const depts = document.getElementById('e_depts').value.split(',').map(s=>s.trim().toUpperCase()).filter(Boolean);
+    const durationHours = document.getElementById('e_duration').value;
+    const duration = Number(durationHours) * 60;
 
-    // update
-    timetable[key].courseCode = courseCode;
-    timetable[key].lecturer = lecturer;
-    timetable[key].venue = venue;
-    timetable[key].departments = depts.length ? depts : ['N/A'];
+    inst.courseCode = courseCode;
+    inst.lecturer = lecturer;
+    inst.venue = venue;
+    inst.departments = depts.length ? depts : ['N/A'];
+    inst.durationMinutes = duration;
 
-    renderTimetable();
+    const slotData = timetable[key];
+    slotData.courses = slotData.courses.filter(c => c.id !== inst.id);
+    cleanSpanns(key);
+    if(!placeInstanceInSlot(key, inst)){
+      alert('Updated but conflict/no fit for new duration.');
+      issues.push(`Re-placement failed for edited ${courseCode}.`);
+    } else {
+      renderTimetable();
+    }
+
     renderIssues();
+    updateUndoRedoButtons();
     closeModal();
   });
 }
 
-// ---------- Issues / Unplaced rendering ----------
+// ---------- Issues rendering ----------
 function renderIssues(){
+  if(!issuesList) return;
   issuesList.innerHTML = '';
   if(issues.length === 0){
     issuesList.innerHTML = '<li>No issues</li>';
@@ -496,15 +832,14 @@ function renderIssues(){
     li.textContent = it;
     issuesList.appendChild(li);
   });
-  // keep recent issues only
   if(issues.length > 50) issues = issues.slice(-50);
 }
 
 // ---------- Theme Toggle ----------
 function toggleTheme(){
-  const current = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+  let current = document.documentElement.getAttribute('data-theme') || 'light';
   const next = current === 'dark' ? 'light' : 'dark';
-  document.documentElement.setAttribute('data-theme', next === 'dark' ? 'dark' : 'light');
+  document.documentElement.setAttribute('data-theme', next);
   localStorage.setItem('tm_theme', next);
   themeToggle.textContent = next === 'dark' ? '☀️' : '🌙';
 }
@@ -512,14 +847,17 @@ function toggleTheme(){
 // ---------- Clear / Export / Import ----------
 function clearTimetable(){
   if(!confirm('Clear entire timetable?')) return;
+  pushUndo();
+  hasChanges = true;
   timetable = {};
   issues = [];
   renderTimetable();
   renderIssues();
+  updateUndoRedoButtons();
 }
 
 function exportJSON(){
-  const payload = { timetable, meta: { exportedAt: new Date().toISOString() } };
+  const payload = { timetable, slots: SLOTS, meta: { exportedAt: new Date().toISOString() } };
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -537,33 +875,60 @@ function handleImportFile(e){
     try {
       const payload = JSON.parse(ev.target.result);
       if(payload && payload.timetable){
-        // basic merge: override existing keys with imported ones
+        pushUndo();
+        hasChanges = true;
         timetable = { ...timetable, ...payload.timetable };
+        if(payload.slots) SLOTS = payload.slots;
+        buildGrid();
         renderTimetable();
         renderIssues();
-        alert('Imported timetable JSON (merged).');
+        updateUndoRedoButtons();
+        alert('Imported and merged.');
       } else {
-        alert('Invalid import format.');
+        alert('Invalid format.');
       }
     } catch(err){
-      alert('Could not parse JSON.');
+      alert('Parse error.');
     }
   };
   reader.readAsText(file);
-  importJsonInput.value = ''; // reset
+  importJsonInput.value = '';
 }
 
-// ---------- Add Time Slot handler ----------
-function onAddTimeSlot(){
-  const label = prompt('New slot label (e.g. 08:00 - 09:00)');
-  if(!label) return;
-  const minsStr = prompt('Duration in minutes (e.g. 60)', '60');
-  const minutes = parseInt(minsStr, 10) || 60;
-  const id = `s${Date.now()}`;
-  SLOTS.push({ id, label: label.trim(), minutes });
-  // rebuild grid and keep existing timetable entries (keyed by slot ids unaffected)
+// ---------- Undo/Redo ----------
+function pushUndo(){
+  undoStack.push(JSON.stringify({timetable, slots: SLOTS}));
+  redoStack = [];
+  updateUndoRedoButtons();
+}
+
+function undo(){
+  if(undoStack.length === 0) return;
+  redoStack.push(JSON.stringify({timetable, slots: SLOTS}));
+  const prev = JSON.parse(undoStack.pop());
+  timetable = prev.timetable;
+  SLOTS = prev.slots;
   buildGrid();
   renderTimetable();
+  renderIssues();
+  updateUndoRedoButtons();
+}
+
+function redo(){
+  if(redoStack.length === 0) return;
+  undoStack.push(JSON.stringify({timetable, slots: SLOTS}));
+  const next = JSON.parse(redoStack.pop());
+  timetable = next.timetable;
+  SLOTS = next.slots;
+  buildGrid();
+  renderTimetable();
+  renderIssues();
+  updateUndoRedoButtons();
+}
+
+function updateUndoRedoButtons(){
+  if(undoBtn) undoBtn.disabled = undoStack.length === 0;
+  if(redoBtn) redoBtn.disabled = redoStack.length === 0;
 }
 
 // ---------- Modal helpers ----------
